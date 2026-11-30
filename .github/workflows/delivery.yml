@@ -1,15 +1,41 @@
+
 name: Build release images (CD delivery)
+
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Ecommerce CI"]
+    types: [completed]
+    branches: [main]
+
 permissions:
   contents: read
   packages: write
+
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: |
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Identify release version
+        run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
+          echo "RELEASE_SHA=$RELEASE_SHA" >> "$GITHUB_ENV"
+          echo "Publishing commit: $RELEASE_SHA"
+
       - name: Validate with Compose
         run: |
           docker compose up --build -d --wait --wait-timeout 120
@@ -17,17 +43,27 @@ jobs:
           docker compose exec -T frontend npm test
           docker compose exec -T frontend npm run build
           curl --fail --retry 8 --retry-connrefused http://localhost:5173/api/health
+
       - name: Login to GHCR
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Publish versioned images
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker build -t "$repo/backend:$GITHUB_SHA" backend
-          docker build -f frontend/Dockerfile.release -t "$repo/frontend:$GITHUB_SHA" frontend
-          docker push "$repo/backend:$GITHUB_SHA"
-          docker push "$repo/frontend:$GITHUB_SHA"
+
+          docker build -t "$repo/backend:$RELEASE_SHA" backend
+
+          docker build -f frontend/Dockerfile.release \
+            -t "$repo/frontend:$RELEASE_SHA" frontend
+
+          docker push "$repo/backend:$RELEASE_SHA"
+          docker push "$repo/frontend:$RELEASE_SHA"
+
+          echo "Backend published: $repo/backend:$RELEASE_SHA"
+          echo "Frontend published: $repo/frontend:$RELEASE_SHA"
+
       - name: Stop services
         if: always()
         run: docker compose down -v
