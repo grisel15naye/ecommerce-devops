@@ -1,0 +1,33 @@
+name: Build release images (CD delivery)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate with Compose
+        run: |
+          docker compose up --build -d --wait --wait-timeout 120
+          docker compose exec -T backend python -m pytest -q
+          docker compose exec -T frontend npm test
+          docker compose exec -T frontend npm run build
+          curl --fail --retry 8 --retry-connrefused http://localhost:5173/api/health
+      - name: Login to GHCR
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish versioned images
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -t "$repo/backend:$GITHUB_SHA" backend
+          docker build -f frontend/Dockerfile.release -t "$repo/frontend:$GITHUB_SHA" frontend
+          docker push "$repo/backend:$GITHUB_SHA"
+          docker push "$repo/frontend:$GITHUB_SHA"
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
