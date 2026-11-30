@@ -1,3 +1,4 @@
+
 name: Ecommerce CI
 on:
   push:
@@ -21,6 +22,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m pytest -v
+
   frontend-tests:
     name: Frontend tests and build
     runs-on: ubuntu-latest
@@ -41,6 +43,7 @@ jobs:
         with:
           name: frontend-build
           path: frontend/dist
+
   compose-smoke:
     name: Docker integration
     runs-on: ubuntu-latest
@@ -49,6 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start services
         run: docker compose up --build -d --wait --wait-timeout 120
+
       - name: Check HTTP and PostgreSQL
         run: |
           curl --fail --retry 8 --retry-connrefused --retry-delay 2 http://localhost:5173/
@@ -59,18 +63,39 @@ jobs:
           base = 'http://localhost:5173/api'
           def products():
               return json.load(urllib.request.urlopen(base + '/products'))
+
           product = products()[0]
           body = json.dumps({'items': [{'product_id': product['id'], 'quantity': 1}]}).encode()
           request = urllib.request.Request(base + '/orders', data=body, headers={'Content-Type': 'application/json'})
+
           with urllib.request.urlopen(request) as response:
               assert response.status == 201
-              assert json.load(response)['total_cents'] == product['price_cents']
+
+              # ECOM-005: Descuento promocional del 10%
+              subtotal = product['price_cents']
+              discount = (subtotal + 5) // 10
+              expected_total = subtotal - discount
+
+              result = json.load(response)
+              actual_total = result['total_cents']
+
+              print(f'Subtotal: {subtotal}')
+              print(f'Descuento 10%: {discount}')
+              print(f'Total esperado: {expected_total}')
+              print(f'Total recibido: {actual_total}')
+
+              assert actual_total == expected_total
+
           assert products()[0]['stock'] == product['stock'] - 1
+
           print('PostgreSQL checkout smoke: OK')
+          print('ECOM-005 promotional discount: OK')
           PYTHON
+
       - name: Logs on failure
         if: failure()
         run: docker compose logs
+
       - name: Stop services
         if: always()
         run: docker compose down -v
